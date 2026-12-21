@@ -13,7 +13,8 @@ const index = path.join(dist, 'index.html');
 // Anchor its entry URLs to the host root and leave chunk imports relative.
 const shell = fs.readFileSync(index, 'utf8').replace(/\b(src|href)="\.\//g, '$1="/');
 fs.writeFileSync(index, shell);
-const routes = demoWikis.flatMap(wiki => {
+const demos = await Promise.all(demoWikis.map(async d => (await d.load()).default));
+const routes = demos.flatMap(wiki => {
   const root = `${wiki.owner}/${wiki.repo}`;
   return [root, `${root}/print`, ...orderPages(wiki.pages).map(page => `${root}/${page.slug}`)];
 });

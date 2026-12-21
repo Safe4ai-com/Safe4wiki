@@ -90,8 +90,13 @@ function getGuide(method, target) {
     case 'cloudflare':
       return {
         title: 'Cloudflare Pages',
-        summary: 'Deploys the static site directly to Cloudflare Pages using the official Wrangler CLI via npx (nothing to install manually).',
+        summary: 'Deploys the static site directly to Cloudflare Pages using the official Wrangler CLI, which you install once.',
         steps: [
+          {
+            title: 'Install the Wrangler CLI (first time only)',
+            body: <>Safe4wiki never downloads packages on its own, so install Wrangler globally.</>,
+            snippets: [{ label: 'Install', code: 'npm install -g wrangler' }],
+          },
           {
             title: 'Copy your Account ID',
             body: <>Open <strong>dash.cloudflare.com</strong> and copy the 32-character <strong>Account ID</strong> from the URL (<code>dash.cloudflare.com/&lt;ACCOUNT_ID&gt;/…</code>) or the right-hand sidebar.</>,
@@ -106,7 +111,7 @@ function getGuide(method, target) {
             snippets: [
               {
                 label: 'One-time project creation',
-                code: `CLOUDFLARE_API_TOKEN="YOUR_API_TOKEN" CLOUDFLARE_ACCOUNT_ID="${accountId}" npx --yes wrangler pages project create ${project} --production-branch main`,
+                code: `CLOUDFLARE_API_TOKEN="YOUR_API_TOKEN" CLOUDFLARE_ACCOUNT_ID="${accountId}" wrangler pages project create ${project} --production-branch main`,
               },
             ],
           },
@@ -121,8 +126,13 @@ function getGuide(method, target) {
     case 'netlify':
       return {
         title: 'Netlify',
-        summary: 'Publishes the built static site directly to production via npx netlify-cli deploy --prod.',
+        summary: 'Publishes the built static site directly to production with netlify deploy --prod.',
         steps: [
+          {
+            title: 'Install the Netlify CLI (first time only)',
+            body: <>Safe4wiki never downloads packages on its own, so install the CLI globally.</>,
+            snippets: [{ label: 'Install', code: 'npm install -g netlify-cli' }],
+          },
           {
             title: 'Create a Netlify site',
             body: <>In Netlify, create an empty site (<strong>Add new site → Deploy manually</strong> once, or select an existing site).</>,
@@ -140,7 +150,7 @@ function getGuide(method, target) {
             body: <>Under <strong>Domain management → Add a domain</strong>, add <code>{domain}</code> and create a DNS <code>CNAME</code> record pointing to <code>&lt;your-site&gt;.netlify.app</code>. Netlify provisions HTTPS automatically.</>,
           },
         ],
-        note: 'Safe4wiki invokes netlify-cli through npx --yes, so you do not need to install it globally.',
+        note: 'The netlify command must be on the PATH of the shell that starts Safe4wiki.',
       };
 
     case 'command':

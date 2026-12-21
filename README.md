@@ -84,6 +84,8 @@ npm run build
 npm start
 ```
 
+To generate your own wiki you also need a model. The default profile uses [Ollama](https://ollama.com) with `qwen3.5:9b` (`ollama pull qwen3.5:9b`); any other backend can be chosen in **Settings**, including the **Safe4AI Inference Core** preset (`SAFE4AI_API_KEY` in the environment).
+
 Safe4wiki opens automatically at **`http://localhost:4317`** with **2 complete, real-world example wikis** already bundled so you can explore the full UI immediately:
 - **[`microsoft/vscode`](src/data/demos/vscode.js)** — **60 pages** generated with `claude-haiku-4-5`
 - **[`microsoft/playwright`](src/data/demos/playwright.js)** — **49 pages** generated with `deepseek-v4.1-flash-free (opencode)` + `claude-haiku-4-5`

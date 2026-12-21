@@ -9,7 +9,7 @@ import { ChevronRight, FileIcon, XIcon, RefreshIcon } from '../components/Icons.
 import { useApp } from '../lib/context';
 import { api, wikiApiPath } from '../lib/api.js';
 import { findPage, formatDate, makeLinkResolver, orderPages } from '../lib/wiki.js';
-import { findDemo } from '../data/demos/index.js';
+import { loadDemo } from '../data/demos/index.js';
 
 /** Loads a wiki from the local server, the exported site data or the samples. */
 export function useWiki(owner, repo) {
@@ -36,7 +36,14 @@ export function useWiki(owner, repo) {
       }
     }
     if (reqId !== reqIdRef.current) return;
-    const demo = findDemo(owner, repo);
+    let demo;
+    try {
+      demo = await loadDemo(owner, repo);
+    } catch (err) {
+      if (reqId === reqIdRef.current) setState({ loading: false, error: err.message });
+      return;
+    }
+    if (reqId !== reqIdRef.current) return;
     setState({ loading: false, wiki: demo, origin: demo ? 'sample' : null });
   }, [app.exported, app.server, owner, repo]);
   useEffect(() => { reload(); }, [reload]);
