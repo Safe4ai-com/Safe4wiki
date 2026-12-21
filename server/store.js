@@ -33,13 +33,12 @@ const HOME = resolveRealPath(process.env.REPOWIKI_HOME || path.join(os.homedir()
 const SETTINGS_FILE = path.join(HOME, 'settings.json');
 
 const DEFAULT_SETTINGS = {
-  default: 'inkling-2-mini',
+  default: 'ollama',
   chatModel: '',
   maxPages: 'auto',
   language: 'en',
   template: 'standard',
   models: {
-    'inkling-2-mini': { provider: 'ollama', baseUrl: 'http://localhost:11434', model: 'inkling-2-mini:latest', think: false, contextChars: 48000, contextSize: 24576, maxTokens: 16384 },
     ollama: { provider: 'ollama', baseUrl: 'http://localhost:11434', model: 'qwen3.5:9b', contextChars: 48000, maxTokens: 8192 },
     'claude-code': { provider: 'agent-cli', command: 'claude', args: ['-p', '--output-format', 'text', '--permission-mode', 'plan'], contextChars: 60000, timeoutMs: 900000 },
   },

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Safe4wiki app icon. Same family as Safe4AI Inference Core (CORE) and Safe4AI Model
+     Factory (MODEL FACTORY): squircle, champagne-gold Safe4AI monogram, bottom pill badge.
+     Wiki accents: documentation pages feeding the shield, violet knowledge status dot. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bgWiki" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2b2113"/>
+      <stop offset="55%" stop-color="#19130b"/>
+      <stop offset="100%" stop-color="#0f0c08"/>
+    </linearGradient>
+    <radialGradient id="glowWiki" cx="50%" cy="38%" r="55%">
+      <stop offset="0%" stop-color="#e2b969" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#c5a059" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f2d493"/>
+      <stop offset="50%" stop-color="#c5a059"/>
+      <stop offset="100%" stop-color="#8b6b32"/>
+    </linearGradient>
+    <linearGradient id="monogramGold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f6dca0"/>
+      <stop offset="100%" stop-color="#b99044"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS squircle base with standard padding -->
+  <rect x="64" y="64" width="896" height="896" rx="210" ry="210" fill="url(#bgWiki)"/>
+  <rect x="64" y="64" width="896" height="896" rx="210" ry="210" fill="url(#glowWiki)"/>
+  <rect x="74" y="74" width="876" height="876" rx="200" ry="200" fill="none" stroke="url(#goldStroke)" stroke-width="18"/>
+
+  <!-- Documentation-page accents: a page with a folded corner and text lines, linked to the shield -->
+  <g stroke="#c5a059" stroke-opacity="0.34" stroke-width="9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M150 200 H196 L222 226 V298 H150 Z"/>
+    <path d="M196 200 V226 H222"/>
+    <path d="M168 246 H204 M168 266 H204 M168 286 H190"/>
+    <path d="M222 262 H248 L284 298"/>
+    <path d="M874 200 H828 L802 226 V298 H874 Z"/>
+    <path d="M828 200 V226 H802"/>
+    <path d="M856 246 H820 M856 266 H820 M856 286 H834"/>
+    <path d="M802 262 H776 L740 298"/>
+  </g>
+
+  <!-- Official Safe4AI Monogram (scaled & centered, identical to Inference Core) -->
+  <g transform="translate(220, 128) scale(0.74)">
+    <path d="M710.219 164.592 C627.742 108.55 511.428 80 395.114 80 C278.8 80 162.486 119.124 86.353 175.166 C67.32 304.169 90.582 494.501 162.486 621.389 C225.93 716.555 310.522 758.851 400.401 779.999 C289.374 742.99 204.782 663.685 157.199 557.945 C125.477 483.927 109.616 335.891 114.903 189.97 C204.782 140.272 299.948 105.378 395.114 105.378 C511.428 105.378 627.742 129.698 710.219 164.592 Z" fill="url(#monogramGold)"/>
+    <path d="M253.126 451.655 L399.682 254.471 L475.18 254.471 L339.164 441.44 L422.775 441.44 L422.775 383.262 L490.724 383.262 L490.724 441.44 L541.352 441.44 L541.352 500.063 L490.724 500.063 L490.724 565.347 L420.555 565.347 L420.555 500.063 L253.126 500.063 Z" fill="url(#monogramGold)"/>
+  </g>
+
+  <!-- WIKI pill badge (same geometry as the CORE badge), violet knowledge dot -->
+  <rect x="242" y="748" width="540" height="124" rx="62" fill="#c5a059"/>
+  <circle cx="320" cy="810" r="20" fill="#18120a"/>
+  <circle cx="320" cy="810" r="10" fill="#a78bfa"/>
+  <text x="546" y="838" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="82" font-weight="800" letter-spacing="10" fill="#161008">WIKI</text>
+</svg>
