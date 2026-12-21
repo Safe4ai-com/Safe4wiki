@@ -17,7 +17,7 @@ const LANGUAGES = [['en', 'English'], ['sr', 'Serbian (srpski)'], ['hr', 'Croati
 
 export const PRESETS = [
   { group: 'On this computer', id: 'inkling-2-mini', label: 'Inkling 2 Mini (Ollama)', profile: { provider: 'ollama', baseUrl: 'http://localhost:11434', model: 'inkling-2-mini:latest', think: false, contextChars: 48000, contextSize: 24576, maxTokens: 16384 } },
-  { group: 'Self-hosted gateway', id: 'safe4ai-core', label: 'Safe4AI Inference Core', profile: { provider: 'openai', baseUrl: 'http://localhost:8000/v1', model: 'auto', apiKey: 'env:SAFE4AI_API_KEY', contextChars: 48000, maxTokens: 8192 } },
+  { group: 'Self-hosted gateway', id: 'safe4ai-core', label: 'Safe4AI Inference Core', profile: { provider: 'openai', baseUrl: 'http://127.0.0.1:8180/v1', model: 'auto', apiKey: 'env:SAFE4AI_API_KEY', contextChars: 48000, maxTokens: 8192 } },
   { group: 'On this computer', id: 'ollama', label: 'Ollama', profile: { provider: 'ollama', baseUrl: 'http://localhost:11434', model: 'qwen3.5:9b', contextChars: 48000, maxTokens: 8192 } },
   { group: 'On this computer', id: 'lmstudio', label: 'LM Studio', profile: { provider: 'openai', baseUrl: 'http://localhost:1234/v1', model: 'local-model', contextChars: 48000, maxTokens: 8192 } },
   { group: 'On this computer', id: 'llamacpp-server', label: 'llama.cpp server / vLLM', profile: { provider: 'openai', baseUrl: 'http://localhost:8080/v1', model: 'local-model', contextChars: 48000, maxTokens: 8192 } },
