@@ -590,7 +590,8 @@ async function answer({ owner, repo, question, history, mode, modelName, pages, 
   else if (profile.provider === 'ollama') full = await streamOllama(profile, messages, onDelta, signal);
   else {
     let streamed = 0;
-    const onChunk = profile.provider === 'agent-cli' ? chunk => { streamed += chunk.length; onDelta(chunk); } : undefined;
+    const canStream = profile.provider === 'agent-cli' || profile.provider === 'anthropic' || profile.provider === 'llamacpp';
+    const onChunk = canStream ? chunk => { streamed += chunk.length; onDelta(chunk); } : undefined;
     const res = await chatDetailed({ ...profile, cwd: repoDir || profile.cwd }, messages, { retries: 1, cwd: repoDir || undefined, signal, onChunk });
     full = res.content;
     if (!streamed) onDelta(full);

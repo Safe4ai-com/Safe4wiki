@@ -10,7 +10,7 @@ process.env.REPOWIKI_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'repowiki-test
 const http = require('http');
 const store = require('../store');
 const rag = require('../rag');
-const { chatDetailed, ollamaContextSize, applyAgentCliModel, applyAgentCliEffort, cleanOpencodeOutput, normalizeZcodeReasoningLevel, buildDshModelPatch, insertDshPatchArg } = require('../engine/providers');
+const { chatDetailed, envKeyRefName, isAllowedEnvKeyRef, resolveApiKey, ollamaContextSize, applyAgentCliModel, applyAgentCliEffort, cleanOpencodeOutput, normalizeZcodeReasoningLevel, buildDshModelPatch, insertDshPatchArg } = require('../engine/providers');
 const { exportSite, exportSingleHtml, renderFallbackMarkdown, zipDir, orderPages } = require('../export');
 const { generateWiki, normalizeOptions, loadDotenv, autoMaxPages, resolveMaxPages, isQuotaOrAuthError } = require('../engine/api');
 const { normalizePlan } = require('../engine/plan');
@@ -726,4 +726,85 @@ test('security audit v1.1.1 regressions: symlinks, inRawBlock HTML escape, secre
   } finally {
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
+});
+
+test('providers: env: key helpers distinguish disallowed names from unset SAFE4AI_API_KEY', () => {
+  const prev = process.env.SAFE4AI_API_KEY;
+  delete process.env.SAFE4AI_API_KEY;
+  try {
+    assert.strictEqual(envKeyRefName('env:SAFE4AI_API_KEY'), 'SAFE4AI_API_KEY');
+    assert.strictEqual(isAllowedEnvKeyRef('env:SAFE4AI_API_KEY'), true);
+    assert.strictEqual(resolveApiKey('env:SAFE4AI_API_KEY'), '');
+    assert.strictEqual(isAllowedEnvKeyRef('env:SAFE4AI_POSTGRES_DSN'), false);
+    assert.strictEqual(isAllowedEnvKeyRef('env:AWS_SECRET_ACCESS_KEY'), false);
+
+    process.env.SAFE4AI_API_KEY = 's4ai-tenant-pilot';
+    assert.strictEqual(resolveApiKey('env:SAFE4AI_API_KEY'), 's4ai-tenant-pilot');
+  } finally {
+    if (prev === undefined) delete process.env.SAFE4AI_API_KEY;
+    else process.env.SAFE4AI_API_KEY = prev;
+  }
+});
+
+test('chatDetailed anthropic forwards text_delta chunks via onChunk and ignores thinking_delta', async t => {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const events = [
+        { type: 'message_start', message: { usage: { input_tokens: 12 } } },
+        { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'internal' } },
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hello ' } },
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Safe4wiki!' } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } },
+      ];
+      for (const ev of events) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+
+  const chunks = [];
+  const res = await chatDetailed(
+    { provider: 'anthropic', baseUrl: `http://127.0.0.1:${port}`, model: 'claude-test', apiKey: 'test-key' },
+    [{ role: 'user', content: 'hi' }],
+    { retries: 0, onChunk: c => chunks.push(c) }
+  );
+
+  assert.deepStrictEqual(chunks, ['Hello ', 'Safe4wiki!']);
+  assert.strictEqual(res.content, 'Hello Safe4wiki!');
+  assert.strictEqual(res.finishReason, 'stop');
+  assert.deepStrictEqual(res.usage, { prompt_tokens: 12, completion_tokens: 4 });
+});
+
+test('chatDetailed does not retry after partial onChunk output', async t => {
+  let hits = 0;
+  let activeRes = null;
+  const server = http.createServer((req, res) => {
+    hits++;
+    activeRes = res;
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders();
+      res.write(`data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'partial' } })}\n\n`);
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+
+  const chunks = [];
+  await assert.rejects(
+    chatDetailed(
+      { provider: 'anthropic', baseUrl: `http://127.0.0.1:${port}`, model: 'claude-test', apiKey: 'test-key' },
+      [{ role: 'user', content: 'hi' }],
+      { retries: 2, onChunk: c => { chunks.push(c); activeRes?.destroy(); } }
+    )
+  );
+  assert.deepStrictEqual(chunks, ['partial']);
+  assert.strictEqual(hits, 1);
 });

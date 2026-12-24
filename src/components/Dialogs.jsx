@@ -477,7 +477,14 @@ function ModelConfigModal({
               )}
             </label>
           </div>
-          <label className="field"><span>Address (base URL)</span><input className="input" value={p.baseUrl || ''} onChange={e => set('baseUrl', e.target.value)} /></label>
+          <label className="field"><span>Address (base URL)</span>
+            <input className="input" value={p.baseUrl || ''} onChange={e => set('baseUrl', e.target.value)} />
+            {(String(p.apiKey || '').includes('SAFE4AI_') || String(name || initialName || '').toLowerCase().includes('safe4ai')) && (
+              <small>
+                Local desktop launcher uses <code>http://127.0.0.1:8180/v1</code>; server/Docker Core typically uses <code>:8000/v1</code> or your HTTPS gateway URL (e.g. <code>https://core.company.com/v1</code>).
+              </small>
+            )}
+          </label>
           <label className="field">
             <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
               <span>API key</span>
@@ -492,7 +499,7 @@ function ModelConfigModal({
                 </button>
               )}
             </span>
-            <input className="input" type="password" autoComplete="off" value={p.apiKey || ''} onChange={e => set('apiKey', e.target.value)}
+            <input className="input" type={String(p.apiKey || '').startsWith('env:') ? 'text' : 'password'} autoComplete="off" value={p.apiKey || ''} onChange={e => set('apiKey', e.target.value)}
               placeholder={p.hasKey ? 'Saved (type to replace)' : 'Not needed for local servers. env:NAME reads an environment variable'} />
           </label>
         </>
@@ -783,7 +790,7 @@ export function SettingsDialog({ onClose, initialModel = '', initialTab = 'model
                   <label className="field"><span>Embeddings address (OpenAI-compatible)</span><input className="input" value={draft.embedding.baseUrl || ''} onChange={e => setDraft(d => ({ ...d, embedding: { ...d.embedding, baseUrl: e.target.value } }))} placeholder="http://localhost:11434/v1" /></label>
                   <label className="field"><span>Embeddings model</span><input className="input" value={draft.embedding.model || ''} onChange={e => setDraft(d => ({ ...d, embedding: { ...d.embedding, model: e.target.value } }))} placeholder="nomic-embed-text" /></label>
                 </div>
-                <label className="field"><span>API key</span><input className="input" type="password" value={draft.embedding.apiKey || ''} onChange={e => setDraft(d => ({ ...d, embedding: { ...d.embedding, apiKey: e.target.value } }))} placeholder={draft.embedding.hasKey ? 'Saved (type to replace)' : 'Not needed for Ollama'} /></label>
+                <label className="field"><span>API key</span><input className="input" type={String(draft.embedding.apiKey || '').startsWith('env:') ? 'text' : 'password'} autoComplete="off" value={draft.embedding.apiKey || ''} onChange={e => setDraft(d => ({ ...d, embedding: { ...d.embedding, apiKey: e.target.value } }))} placeholder={draft.embedding.hasKey ? 'Saved (type to replace)' : 'Not needed for Ollama (or env:NAME)'} /></label>
               </>
             )}
             <p className="muted" style={{ fontSize: 13 }}>Without embeddings, questions are matched with keyword search (BM25) over the wiki pages and the source files. With Ollama, run <code>ollama pull nomic-embed-text</code> once.</p>

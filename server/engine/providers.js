@@ -28,10 +28,20 @@ function sanitizeProfileEnv(rawEnv) {
   return out;
 }
 
+function envKeyRefName(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith('env:')) return '';
+  return raw.slice(4).trim();
+}
+
+function isAllowedEnvKeyRef(raw) {
+  const varName = envKeyRefName(raw);
+  return !!varName && ALLOWED_ENV_KEY_RE.test(varName);
+}
+
 function resolveApiKey(raw) {
   if (!raw) return '';
   if (raw.startsWith('env:')) {
-    const varName = raw.slice(4).trim();
+    const varName = envKeyRefName(raw);
     if (!ALLOWED_ENV_KEY_RE.test(varName)) return '';
     return process.env[varName] || '';
   }
@@ -292,6 +302,7 @@ async function chatLlamaCpp(profile, messages, opts) {
     const response = await session.prompt(user, {
       maxTokens: opts.maxTokens ?? profile.maxTokens ?? 4096,
       temperature: opts.temperature ?? profile.temperature ?? 0.3,
+      ...(typeof opts.onChunk === 'function' ? { onTextChunk: chunk => { if (chunk) opts.onChunk(chunk); } } : {}),
     });
     const content = stripThink(response);
     if (!content) throw new Error('empty completion from in-process llama.cpp');
@@ -340,7 +351,11 @@ async function chatAnthropic(profile, messages, opts) {
   let idleTimer = null;
   const idleAbort = new AbortController();
   const totalSignal = requestTimeout(profile, opts);
-  if (totalSignal) totalSignal.addEventListener('abort', () => idleAbort.abort(totalSignal.reason), { once: true });
+  const onTotalAbort = () => idleAbort.abort(totalSignal.reason);
+  if (totalSignal) {
+    if (totalSignal.aborted) idleAbort.abort(totalSignal.reason);
+    else totalSignal.addEventListener('abort', onTotalAbort, { once: true });
+  }
   const armIdle = () => {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
@@ -385,6 +400,7 @@ async function chatAnthropic(profile, messages, opts) {
         if (event.type === 'content_block_delta' && event.delta) {
           if (event.delta.type === 'text_delta' && typeof event.delta.text === 'string') {
             text += event.delta.text;
+            if (typeof opts.onChunk === 'function' && event.delta.text) opts.onChunk(event.delta.text);
           } else if (event.delta.type === 'thinking_delta') {
             sawThinking = true;
           }
@@ -415,6 +431,7 @@ async function chatAnthropic(profile, messages, opts) {
     };
   } finally {
     clearTimeout(idleTimer);
+    if (totalSignal) totalSignal.removeEventListener('abort', onTotalAbort);
   }
 }
 
@@ -720,11 +737,15 @@ async function chatDetailed(profile, messages, opts = {}) {
   const retries = opts.retries ?? 2;
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    let emitted = false;
+    const callOpts = typeof opts.onChunk === 'function'
+      ? { ...opts, onChunk: chunk => { emitted = true; opts.onChunk(chunk); } }
+      : opts;
     try {
-      return await fn(profile, messages, opts);
+      return await fn(profile, messages, callOpts);
     } catch (err) {
       lastErr = err;
-      if (opts.signal && opts.signal.aborted) break;
+      if (emitted || (opts.signal && opts.signal.aborted)) break;
       if (attempt < retries) {
         const delayMs = /project_token_login_failed/i.test(err.message) ? 5000 * (attempt + 1) : 1500 * (attempt + 1);
         console.warn(`  retry ${attempt + 1}/${retries}: ${err.message.split('\n')[0]}`);
@@ -742,6 +763,8 @@ async function chat(profile, messages, opts = {}) {
 module.exports = {
   chat,
   chatDetailed,
+  envKeyRefName,
+  isAllowedEnvKeyRef,
   resolveApiKey,
   resolveAgentNode,
   ollamaContextSize,
