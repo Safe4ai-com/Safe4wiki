@@ -18,7 +18,7 @@ const jobs = require('./jobs');
 const rag = require('./rag');
 const { exportSite, exportSingleHtml, zipDir, printPdf } = require('./export');
 const { publish } = require('./publish');
-const { chatDetailed, resolveApiKey, resolveAgentNode } = require('./engine/providers');
+const { chatDetailed, envKeyRefName, isAllowedEnvKeyRef, resolveApiKey, resolveAgentNode } = require('./engine/providers');
 const { isSensitiveName } = require('./engine/scan');
 const { hostOf } = require('./git');
 
@@ -280,14 +280,18 @@ async function api(req, res, url) {
       profile.apiKey = savedKey;
     }
     delete profile.hasKey;
-    // Reject unsaved transient env: references unless they match the saved profile's exact baseUrl & apiKey.
+    // Validate env: references before testing or listing models.
     if (typeof profile.apiKey === 'string' && profile.apiKey.startsWith('env:')) {
-      const sameSavedEnv = savedKey === profile.apiKey && (saved.baseUrl || '') === (profile.baseUrl || '');
-      if (!sameSavedEnv && !resolveApiKey(profile.apiKey)) {
+      const varName = envKeyRefName(profile.apiKey);
+      if (!isAllowedEnvKeyRef(profile.apiKey)) {
         return fail(res, 400, 'Environment variable references are restricted to standard LLM API key names.');
       }
+      const sameSavedEnv = savedKey === profile.apiKey && (saved.baseUrl || '') === (profile.baseUrl || '');
       if (!sameSavedEnv && body.profile && body.profile.baseUrl && saved.baseUrl && body.profile.baseUrl !== saved.baseUrl) {
         return fail(res, 400, 'Save the updated base URL before testing an environment API key reference.');
+      }
+      if (!resolveApiKey(profile.apiKey)) {
+        return fail(res, 400, `Environment variable ${varName} is not set in the server environment.`);
       }
     }
     if (route[1] === 'test') {

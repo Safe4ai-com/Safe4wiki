@@ -84,7 +84,7 @@ npm run build
 npm start
 ```
 
-To generate your own wiki you also need a model. The default profile uses [Ollama](https://ollama.com) with `qwen3.5:9b` (`ollama pull qwen3.5:9b`); any other backend can be chosen in **Settings**, including the **Safe4AI Inference Core** preset (`SAFE4AI_API_KEY` in the environment).
+To generate your own wiki you also need a model. The default profile uses [Ollama](https://ollama.com) with `qwen3.5:9b` (`ollama pull qwen3.5:9b`); any other backend can be chosen in **Settings**, including the **Safe4AI Inference Core** preset (defaults to `http://127.0.0.1:8180/v1` for the local desktop launcher; change to `:8000/v1` or your `https://<core-host>/v1` URL for server/Docker deployments, and export a dedicated tenant key in `SAFE4AI_API_KEY`).
 
 Safe4wiki opens automatically at **`http://localhost:4317`** with **2 complete, real-world example wikis** already bundled so you can explore the full UI immediately:
 - **[`microsoft/vscode`](src/data/demos/vscode.js)** — **60 pages** generated with `claude-haiku-4-5`
@@ -221,6 +221,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | `PORT` | `4317` | Local HTTP port (bound strictly to `127.0.0.1`) |
 | `REPOWIKI_HOME` | `~/.repowiki` | Directory where settings, generated wikis, embeddings cache, and cloned repos live |
+| `SAFE4AI_API_KEY` | *(unset)* | API key read by the `env:SAFE4AI_API_KEY` preset when connecting to Safe4AI Inference Core |
+| `NODE_EXTRA_CA_CERTS` | *(unset)* | Path to a PEM bundle of internal/corporate CA certificates when connecting to a self-hosted HTTPS gateway (inherited by both the server and wiki workers) |
 
 For PDF export, Safe4wiki automatically detects an installed Chrome/Chromium browser or Playwright Chromium (`npx playwright install chromium`), falling back cleanly to browser print view if neither is available.
 
