@@ -6,7 +6,8 @@ FROM node:22-bookworm-slim AS builder
 
 WORKDIR /src
 COPY package.json package-lock.json ./
-RUN npm ci --omit=optional
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+RUN npm ci
 COPY . .
 RUN npm run build
 
@@ -20,8 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd -m -u 10001 -s /bin/bash demo
 
 WORKDIR /opt/safe4wiki
-COPY --from=builder /src/package.json /src/package-lock.json ./
-COPY --from=builder /src/node_modules ./node_modules
+COPY --from=builder /src/package.json ./
 COPY --from=builder /src/dist ./dist
 COPY --from=builder /src/server ./server
 COPY deploy/demo-web/entrypoint.sh /usr/local/bin/safe4wiki-demo-entrypoint
