@@ -16,7 +16,34 @@ const NO_LFS = [
   '-c', 'core.symlinks=false',
 ];
 
-function run(cmd, args, { cwd, env, onLine, secret, secrets } = {}) {
+const DEFAULT_DEMO_ALLOWED_GIT_HOSTS = ['github.com', 'gitlab.com', 'bitbucket.org', 'codeberg.org'];
+
+function isDemoHosted() {
+  return process.env.SAFE4WIKI_DEMO_HOSTED === '1';
+}
+
+function allowedDemoGitHosts() {
+  const raw = String(process.env.SAFE4WIKI_DEMO_ALLOWED_GIT_HOSTS || '').trim();
+  const list = raw ? raw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean) : DEFAULT_DEMO_ALLOWED_GIT_HOSTS;
+  return new Set(list);
+}
+
+/** Strict allowlist for hosted partner demos: prevents DNS-rebinding, private-IP, port, and redirect SSRF. */
+function isAllowedDemoGitUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s || s.startsWith('-')) return false;
+  let u;
+  try { u = new URL(s); } catch { return false; }
+  if (u.protocol !== 'https:') return false;
+  if (u.username || u.password) return false;
+  if (u.port && u.port !== '443') return false;
+  const host = (u.hostname || '').toLowerCase();
+  if (!allowedDemoGitHosts().has(host)) return false;
+  const segments = u.pathname.split('/').filter(Boolean);
+  return segments.length >= 2;
+}
+
+function run(cmd, args, { cwd, env, onLine, secret, secrets, timeoutMs } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd,
@@ -25,6 +52,11 @@ function run(cmd, args, { cwd, env, onLine, secret, secrets } = {}) {
     });
     let out = '';
     let err = '';
+    let timedOut = false;
+    const timer = timeoutMs > 0 ? setTimeout(() => {
+      timedOut = true;
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+    }, timeoutMs) : null;
     const secretList = [...(Array.isArray(secrets) ? secrets : []), ...(secret ? [secret] : [])].filter(Boolean);
     const scrub = s => secretList.reduce((acc, sec) => acc.split(sec).join('***'), s);
     const feed = (chunk, isErr) => {
@@ -34,8 +66,12 @@ function run(cmd, args, { cwd, env, onLine, secret, secrets } = {}) {
     };
     child.stdout.on('data', d => feed(d, false));
     child.stderr.on('data', d => feed(d, true));
-    child.on('error', e => reject(new Error(`${cmd}: ${scrub(e.message)}`)));
-    child.on('close', code => (code === 0 ? resolve(out.trim()) : reject(new Error(scrub(err.trim() || out.trim() || `${cmd} exited with ${code}`).slice(-800)))));
+    child.on('error', e => { if (timer) clearTimeout(timer); reject(new Error(`${cmd}: ${scrub(e.message)}`)); });
+    child.on('close', code => {
+      if (timer) clearTimeout(timer);
+      if (timedOut) return reject(new Error(`${cmd} timed out after ${Math.round(timeoutMs / 1000)}s`));
+      return code === 0 ? resolve(out.trim()) : reject(new Error(scrub(err.trim() || out.trim() || `${cmd} exited with ${code}`).slice(-800)));
+    });
   });
 }
 
@@ -90,17 +126,27 @@ async function headCommit(dir) {
 
 async function cloneOrUpdate({ url, branch, token, dir, onLine }) {
   if (branch && !/^(?!-)[A-Za-z0-9._/-]+$/.test(branch)) throw new Error('Invalid branch name');
-  const remote = authUrl(url, token);
+  const demoHosted = isDemoHosted();
+  if (demoHosted && !isAllowedDemoGitUrl(url)) {
+    throw new Error('Hosted demo only allows public https:// repositories on allowed Git hosts.');
+  }
+  const remote = demoHosted ? cleanUrl(url) : authUrl(url, token);
   const secrets = token ? [token, encodeURIComponent(token)] : [];
   const scrubLine = line => (onLine ? onLine(secrets.reduce((s, sec) => (sec ? s.split(sec).join('***') : s), line)) : undefined);
-  const opts = { onLine: onLine ? scrubLine : undefined, secrets };
+  const demoGitFlags = demoHosted ? ['-c', 'http.followRedirects=false', '-c', 'protocol.file.allow=never'] : [];
+  const opts = {
+    onLine: onLine ? scrubLine : undefined,
+    secrets,
+    env: demoHosted ? { GIT_ALLOW_PROTOCOL: 'https' } : undefined,
+    timeoutMs: demoHosted ? 120000 : 0,
+  };
   if (fs.existsSync(path.join(dir, '.git'))) {
     const ref = branch || 'HEAD';
-    await run('git', ['-c', 'credential.helper=', ...NO_LFS, 'fetch', '--depth', '1', '--', remote, ref], { ...opts, cwd: dir });
+    await run('git', ['-c', 'credential.helper=', ...NO_LFS, ...demoGitFlags, 'fetch', '--depth', '1', '--', remote, ref], { ...opts, cwd: dir });
     await run('git', [...NO_LFS, 'reset', '--hard', 'FETCH_HEAD'], { cwd: dir });
   } else {
     fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
-    const args = ['-c', 'credential.helper=', ...NO_LFS, 'clone', '--depth', '1'];
+    const args = ['-c', 'credential.helper=', ...NO_LFS, ...demoGitFlags, 'clone', '--depth', '1', '--single-branch'];
     if (branch) args.push('--branch', branch);
     args.push('--', remote, dir);
     try {
@@ -114,4 +160,4 @@ async function cloneOrUpdate({ url, branch, token, dir, onLine }) {
   return headCommit(dir);
 }
 
-module.exports = { run, cloneOrUpdate, headCommit, hostOf, authUrl, cleanUrl };
+module.exports = { run, cloneOrUpdate, headCommit, hostOf, authUrl, cleanUrl, isAllowedDemoGitUrl };

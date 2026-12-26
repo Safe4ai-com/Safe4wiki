@@ -267,19 +267,26 @@ function warmEmbeddingsInBackground(index, settings) {
   const state = loadCachedVectors(index, settings);
   if (!state || !state.missing.length) return;
   backgroundIndexing.add(key);
+  const demoHosted = process.env.SAFE4WIKI_DEMO_HOSTED === '1';
+  const batchSize = demoHosted ? 8 : 32;
+  const maxChars = demoHosted ? 2000 : 6000;
   (async () => {
     try {
       const { missing, bag, cacheFile } = state;
-      for (let b = 0; b < missing.length; b += 32) {
-        const batch = missing.slice(b, b + 32);
-        const vecs = await embed(settings, batch.map(i => `${index.chunks[i].title || index.chunks[i].file || ''}\n${index.chunks[i].text}`.slice(0, 6000)));
+      for (let b = 0; b < missing.length; b += batchSize) {
+        const batch = missing.slice(b, b + batchSize);
+        const vecs = await embed(settings, batch.map(i => `${index.chunks[i].title || index.chunks[i].file || ''}\n${index.chunks[i].text}`.slice(0, maxChars)));
         batch.forEach((i, k) => { if (vecs[k]) bag[index.chunks[i].hash] = vecs[k]; });
+        if (demoHosted && b + batchSize < missing.length) {
+          await new Promise(r => setTimeout(r, 2500));
+        }
       }
       if (cacheFile) store.writeJson(cacheFile, { model: e.model, vectors: bag });
       index.vectors = index.chunks.map(c => (c.hash ? bag[c.hash] || null : null));
       index.vectorModel = e.model;
       backgroundBackoffUntil.delete(key);
     } catch {
+      // Back off for 5 minutes on embedding failures (e.g. rate limit / timeout) so chat never hammers Core.
       backgroundBackoffUntil.set(key, Date.now() + 5 * 60 * 1000);
     } finally {
       backgroundIndexing.delete(key);

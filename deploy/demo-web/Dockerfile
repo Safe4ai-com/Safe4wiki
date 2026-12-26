@@ -24,6 +24,8 @@ WORKDIR /opt/safe4wiki
 COPY --from=builder /src/package.json ./
 COPY --from=builder /src/dist ./dist
 COPY --from=builder /src/server ./server
+COPY --from=builder /src/public/brand ./public/brand
+COPY --from=builder /src/node_modules/marked ./node_modules/marked
 COPY deploy/demo-web/entrypoint.sh /usr/local/bin/safe4wiki-demo-entrypoint
 
 RUN mkdir -p /var/lib/safe4wiki \

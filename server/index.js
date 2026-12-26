@@ -20,13 +20,16 @@ const { exportSite, exportSingleHtml, zipDir, printPdf } = require('./export');
 const { publish } = require('./publish');
 const { chatDetailed, envKeyRefName, isAllowedEnvKeyRef, resolveApiKey, resolveAgentNode } = require('./engine/providers');
 const { isSensitiveName } = require('./engine/scan');
-const { hostOf } = require('./git');
+const { hostOf, isAllowedDemoGitUrl } = require('./git');
 
 const PORT = Number(process.env.PORT || 4317);
 const DEMO_HOSTED = process.env.SAFE4WIKI_DEMO_HOSTED === '1';
 const DEMO_PUBLIC_HOST = String(process.env.SAFE4WIKI_PUBLIC_HOST || '').trim().toLowerCase();
 const DEMO_PASSWORD = String(process.env.SAFE4WIKI_DEMO_PASSWORD || '').trim();
 const DEMO_CORE_URL = String(process.env.SAFE4WIKI_DEMO_CORE_URL || 'http://core:8000/v1').trim().replace(/\/+$/, '');
+const DEMO_DEFAULT_MODEL = String(process.env.SAFE4WIKI_DEMO_CHAT_MODEL || 'tier_1_fast_non_cn').trim();
+const DEMO_MAX_CONTEXT_CHARS = Math.max(4000, Number(process.env.SAFE4WIKI_DEMO_CONTEXT_CHARS || 14000));
+const DEMO_MAX_TOKENS = Math.max(512, Number(process.env.SAFE4WIKI_DEMO_MAX_TOKENS || 2048));
 const DIST = path.join(__dirname, '..', 'dist');
 const ALLOWED_TEST_CLIS = new Set(['claude', 'codex', 'gemini', 'opencode', 'dsh', 'zcode']);
 
@@ -34,8 +37,15 @@ if (DEMO_HOSTED && !DEMO_PASSWORD) {
   console.error('FATAL: SAFE4WIKI_DEMO_PASSWORD is required when SAFE4WIKI_DEMO_HOSTED=1');
   process.exit(1);
 }
+if (DEMO_HOSTED && !DEMO_PUBLIC_HOST) {
+  console.warn('WARNING: SAFE4WIKI_PUBLIC_HOST is unset in SAFE4WIKI_DEMO_HOSTED=1 mode (only loopback Host accepted)');
+}
 
 function loadOrCreateSessionToken() {
+  if (DEMO_HOSTED) {
+    // Ephemeral per-boot session secret bound to container lifecycle & password rotation.
+    return crypto.randomBytes(32).toString('hex');
+  }
   store.ensureDir(store.HOME);
   try { fs.chmodSync(store.HOME, 0o700); } catch { /* ignore */ }
   const tokenFile = path.join(store.HOME, '.session-token');
@@ -121,25 +131,43 @@ function sse(res) {
   return (type, data) => { if (!res.writableEnded) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); };
 }
 
-function validDemoPassword(candidate) {
-  if (!DEMO_HOSTED || !DEMO_PASSWORD || typeof candidate !== 'string') return false;
-  const a = Buffer.from(candidate, 'utf8');
-  const b = Buffer.from(DEMO_PASSWORD, 'utf8');
-  if (a.length !== b.length) return false;
-  try {
-    return crypto.timingSafeEqual(a, b);
-  } catch { return false; }
+const LOGIN_RATE_LIMIT = new Map();
+const LOGIN_WINDOW_MS = 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
+
+function loginClientKey(req) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return xff || req.socket?.remoteAddress || 'unknown';
 }
 
-function isAllowedDemoGitUrl(rawUrl) {
-  let u;
-  try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
-  if (u.protocol !== 'https:') return false;
-  const host = u.hostname.toLowerCase();
-  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
-  // Reject IPv4/IPv6 literals (loopback, RFC1918, link-local 169.254.169.254 IMDS, etc.)
-  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':')) return false;
-  return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host);
+function checkLoginRateLimit(req) {
+  const key = loginClientKey(req);
+  const now = Date.now();
+  const recent = (LOGIN_RATE_LIMIT.get(key) || []).filter(ts => now - ts < LOGIN_WINDOW_MS);
+  if (recent.length >= LOGIN_MAX_ATTEMPTS) {
+    LOGIN_RATE_LIMIT.set(key, recent);
+    return false;
+  }
+  return true;
+}
+
+function recordLoginFailure(req) {
+  const key = loginClientKey(req);
+  const now = Date.now();
+  const recent = (LOGIN_RATE_LIMIT.get(key) || []).filter(ts => now - ts < LOGIN_WINDOW_MS);
+  recent.push(now);
+  LOGIN_RATE_LIMIT.set(key, recent);
+}
+
+function clearLoginFailures(req) {
+  LOGIN_RATE_LIMIT.delete(loginClientKey(req));
+}
+
+function validDemoPassword(candidate) {
+  if (!DEMO_HOSTED || !DEMO_PASSWORD || typeof candidate !== 'string') return false;
+  const a = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(DEMO_PASSWORD, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
 function pinDemoSettings(settings) {
@@ -152,11 +180,29 @@ function pinDemoSettings(settings) {
       provider: 'openai',
       baseUrl: DEMO_CORE_URL,
       apiKey: 'env:SAFE4AI_API_KEY',
+      contextChars: Math.min(DEMO_MAX_CONTEXT_CHARS, Math.max(4000, Number(prof.contextChars) || DEMO_MAX_CONTEXT_CHARS)),
+      maxTokens: Math.min(DEMO_MAX_TOKENS, Math.max(256, Number(prof.maxTokens) || DEMO_MAX_TOKENS)),
+      concurrency: 1,
     };
   }
+  if (!pinnedModels['safe4ai-core-local']) {
+    pinnedModels['safe4ai-core-local'] = {
+      provider: 'openai',
+      baseUrl: DEMO_CORE_URL,
+      model: DEMO_DEFAULT_MODEL,
+      apiKey: 'env:SAFE4AI_API_KEY',
+      contextChars: DEMO_MAX_CONTEXT_CHARS,
+      maxTokens: DEMO_MAX_TOKENS,
+      concurrency: 1,
+    };
+  }
+  const defaultName = pinnedModels[settings.default] ? settings.default : 'safe4ai-core-local';
+  const chatName = pinnedModels[settings.chatModel] ? settings.chatModel : defaultName;
   const emb = settings.embedding || {};
   return {
     ...settings,
+    default: defaultName,
+    chatModel: chatName,
     models: pinnedModels,
     embedding: {
       ...emb,
@@ -187,7 +233,7 @@ function allowed(req, url) {
   if (origin) {
     try {
       const host = String(req.headers.host || '');
-      const okHttp = origin === new URL(`http://${host}`).origin;
+      const okHttp = isLoopbackHost(req) && origin === new URL(`http://${host}`).origin;
       const okHttps = DEMO_HOSTED && origin === new URL(`https://${host}`).origin;
       if (!okHttp && !okHttps) return false;
     } catch { return false; }
@@ -320,10 +366,15 @@ async function api(req, res, url) {
   }
 
   if (DEMO_HOSTED && route[0] === 'demo-login' && method === 'POST') {
+    if (!checkLoginRateLimit(req)) {
+      return fail(res, 429, 'Too many login attempts. Please wait a minute and try again.');
+    }
     const body = await readBody(req, 8 * 1024);
     if (!validDemoPassword(String(body.password || ''))) {
+      recordLoginFailure(req);
       return fail(res, 401, 'Invalid demo password');
     }
+    clearLoginFailures(req);
     const secureFlag = isLoopbackHost(req) ? '' : '; Secure';
     return send(
       res,
@@ -836,9 +887,14 @@ function serveStatic(req, res, url) {
     target = realTarget;
   } catch { return fail(res, 404, 'Not found'); }
   const ext = path.extname(target);
-  if (ext === '.html' && !hasValidSession(req)) {
-    res.writeHead(200, { ...STATIC_SECURITY_HEADERS, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    return res.end(DEMO_HOSTED ? DEMO_AUTH_PAGE_HTML : AUTH_PAGE_HTML);
+  if (!hasValidSession(req)) {
+    if (ext === '.html') {
+      res.writeHead(200, { ...STATIC_SECURITY_HEADERS, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(DEMO_HOSTED ? DEMO_AUTH_PAGE_HTML : AUTH_PAGE_HTML);
+    }
+    if (DEMO_HOSTED) {
+      return fail(res, 403, 'Authentication required');
+    }
   }
   const headers = {
     ...STATIC_SECURITY_HEADERS,
