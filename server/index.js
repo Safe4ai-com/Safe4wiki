@@ -244,7 +244,8 @@ function openCliAuthTerminal(command) {
 /* ---------------- routes ---------------- */
 
 async function api(req, res, url) {
-  const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent); // ['api', ...]
+  let parts;
+  try { parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent); } catch { return fail(res, 400, 'Malformed URL'); }
   const method = req.method;
   const route = parts.slice(1);
 

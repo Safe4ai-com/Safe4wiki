@@ -256,11 +256,14 @@ function loadCachedVectors(index, settings) {
   return { vectors, missing, limit, bag, cacheFile };
 }
 
+const backgroundBackoffUntil = new Map();
+
 function warmEmbeddingsInBackground(index, settings) {
   const e = settings.embedding || {};
   if (!e.enabled || !e.baseUrl || !e.model) return;
   const key = `${index.cacheDir || 'mem'}:${e.model}`;
   if (backgroundIndexing.has(key)) return;
+  if ((backgroundBackoffUntil.get(key) || 0) > Date.now()) return;
   const state = loadCachedVectors(index, settings);
   if (!state || !state.missing.length) return;
   backgroundIndexing.add(key);
@@ -275,7 +278,10 @@ function warmEmbeddingsInBackground(index, settings) {
       if (cacheFile) store.writeJson(cacheFile, { model: e.model, vectors: bag });
       index.vectors = index.chunks.map(c => (c.hash ? bag[c.hash] || null : null));
       index.vectorModel = e.model;
-    } catch { /* silent background prewarm */ } finally {
+      backgroundBackoffUntil.delete(key);
+    } catch {
+      backgroundBackoffUntil.set(key, Date.now() + 5 * 60 * 1000);
+    } finally {
       backgroundIndexing.delete(key);
     }
   })();
@@ -450,12 +456,14 @@ async function streamOpenAI(profile, messages, onDelta, signal) {
       if (!line.startsWith('data:')) continue;
       const data = line.slice(5).trim();
       if (data === '[DONE]') continue;
-      try {
-        const j = JSON.parse(data);
-        const d = j.choices && j.choices[0] && j.choices[0].delta;
-        const text = d && (d.content || '');
-        if (text) { full += text; onDelta(text); }
-      } catch { /* ignore keep-alives */ }
+      let j;
+      try { j = JSON.parse(data); } catch { continue; }
+      if (j && j.error) {
+        throw new Error(j.error.message || j.error.type || 'Upstream stream error');
+      }
+      const d = j.choices && j.choices[0] && j.choices[0].delta;
+      const text = d && (d.content || '');
+      if (text) { full += text; onDelta(text); }
     }
   }
   return full;
@@ -599,4 +607,4 @@ async function answer({ owner, repo, question, history, mode, modelName, pages, 
   emit('done', { model: name, answer: full.replace(/<think>[\s\S]*?<\/think>/g, '').trim() });
 }
 
-module.exports = { answer, invalidate, prewarm, tokenize, wikiChunks, codeChunks, buildBm25, retrieve, thinkFilter, buildMessages, streamOllama };
+module.exports = { answer, invalidate, prewarm, tokenize, wikiChunks, codeChunks, buildBm25, retrieve, thinkFilter, buildMessages, streamOpenAI, streamOllama };
