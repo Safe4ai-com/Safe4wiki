@@ -808,3 +808,30 @@ test('chatDetailed does not retry after partial onChunk output', async t => {
   assert.deepStrictEqual(chunks, ['partial']);
   assert.strictEqual(hits, 1);
 });
+
+test('streamOpenAI throws when SSE emits an in-stream error frame', async t => {
+  const { streamOpenAI } = require('../rag');
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'hi' } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ error: { type: 'stream_aborted', message: 'stream terminated by policy' } })}\n\n`);
+      res.end();
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+
+  const deltas = [];
+  await assert.rejects(
+    streamOpenAI(
+      { baseUrl: `http://127.0.0.1:${port}`, model: 'tier_1_fast_non_cn', apiKey: '' },
+      [{ role: 'user', content: 'hello' }],
+      d => deltas.push(d)
+    ),
+    /stream terminated by policy/
+  );
+  assert.deepStrictEqual(deltas, ['hi']);
+});
