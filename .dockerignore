@@ -1,0 +1,5 @@
+node_modules
+.git
+.DS_Store
+docs/screenshots
+Open Safe4wiki.command

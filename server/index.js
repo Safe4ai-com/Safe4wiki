@@ -23,8 +23,17 @@ const { isSensitiveName } = require('./engine/scan');
 const { hostOf } = require('./git');
 
 const PORT = Number(process.env.PORT || 4317);
+const DEMO_HOSTED = process.env.SAFE4WIKI_DEMO_HOSTED === '1';
+const DEMO_PUBLIC_HOST = String(process.env.SAFE4WIKI_PUBLIC_HOST || '').trim().toLowerCase();
+const DEMO_PASSWORD = String(process.env.SAFE4WIKI_DEMO_PASSWORD || '').trim();
+const DEMO_CORE_URL = String(process.env.SAFE4WIKI_DEMO_CORE_URL || 'http://core:8000/v1').trim().replace(/\/+$/, '');
 const DIST = path.join(__dirname, '..', 'dist');
 const ALLOWED_TEST_CLIS = new Set(['claude', 'codex', 'gemini', 'opencode', 'dsh', 'zcode']);
+
+if (DEMO_HOSTED && !DEMO_PASSWORD) {
+  console.error('FATAL: SAFE4WIKI_DEMO_PASSWORD is required when SAFE4WIKI_DEMO_HOSTED=1');
+  process.exit(1);
+}
 
 function loadOrCreateSessionToken() {
   store.ensureDir(store.HOME);
@@ -112,24 +121,81 @@ function sse(res) {
   return (type, data) => { if (!res.writableEnded) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); };
 }
 
-/** Only this computer, same-origin pages, and authenticated local sessions. */
+function validDemoPassword(candidate) {
+  if (!DEMO_HOSTED || !DEMO_PASSWORD || typeof candidate !== 'string') return false;
+  const a = Buffer.from(candidate, 'utf8');
+  const b = Buffer.from(DEMO_PASSWORD, 'utf8');
+  if (a.length !== b.length) return false;
+  try {
+    return crypto.timingSafeEqual(a, b);
+  } catch { return false; }
+}
+
+function isAllowedDemoGitUrl(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
+  if (u.protocol !== 'https:') return false;
+  const host = u.hostname.toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  // Reject IPv4/IPv6 literals (loopback, RFC1918, link-local 169.254.169.254 IMDS, etc.)
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':')) return false;
+  return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host);
+}
+
+function pinDemoSettings(settings) {
+  if (!DEMO_HOSTED) return settings;
+  const pinnedModels = {};
+  for (const [name, prof] of Object.entries(settings.models || {})) {
+    if (!prof || prof.provider === 'agent-cli' || prof.provider === 'llamacpp') continue;
+    pinnedModels[name] = {
+      ...prof,
+      provider: 'openai',
+      baseUrl: DEMO_CORE_URL,
+      apiKey: 'env:SAFE4AI_API_KEY',
+    };
+  }
+  const emb = settings.embedding || {};
+  return {
+    ...settings,
+    models: pinnedModels,
+    embedding: {
+      ...emb,
+      baseUrl: DEMO_CORE_URL,
+      apiKey: 'env:SAFE4AI_API_KEY',
+    },
+  };
+}
+
+/** Only this computer, same-origin pages, and authenticated local sessions (or pinned hosted demo host). */
 function isLoopbackHost(req) {
-  const host = String(req.headers.host || '');
+  const host = String(req.headers.host || '').toLowerCase();
   return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host);
 }
 
+function isAllowedHost(req) {
+  if (isLoopbackHost(req)) return true;
+  if (!DEMO_HOSTED || !DEMO_PUBLIC_HOST) return false;
+  const host = String(req.headers.host || '').toLowerCase();
+  return host === DEMO_PUBLIC_HOST || host.startsWith(`${DEMO_PUBLIC_HOST}:`);
+}
+
 function allowed(req, url) {
-  if (!isLoopbackHost(req)) return false;
+  if (!isAllowedHost(req)) return false;
   const site = req.headers['sec-fetch-site'];
   if (site === 'cross-site' || site === 'same-site') return false;
   const origin = req.headers.origin;
   if (origin) {
     try {
-      if (origin !== new URL(`http://${req.headers.host}`).origin) return false;
+      const host = String(req.headers.host || '');
+      const okHttp = origin === new URL(`http://${host}`).origin;
+      const okHttps = DEMO_HOSTED && origin === new URL(`https://${host}`).origin;
+      if (!okHttp && !okHttps) return false;
     } catch { return false; }
   }
-  // Allow minimal unauthenticated liveness check on loopback for launcher script.
-  if (url && url.pathname === '/api/health' && req.method === 'GET') return true;
+  // Allow minimal unauthenticated liveness check on loopback for launcher/container healthcheck.
+  if (url && url.pathname === '/api/health' && req.method === 'GET' && isLoopbackHost(req)) return true;
+  // Allow hosted demo password login endpoint (protected by host + same-origin check).
+  if (DEMO_HOSTED && url && url.pathname === '/api/demo-login' && req.method === 'POST') return true;
   return hasValidSession(req);
 }
 
@@ -250,13 +316,36 @@ async function api(req, res, url) {
   const route = parts.slice(1);
 
   if (route[0] === 'health') {
-    return send(res, 200, hasValidSession(req) ? { app: 'safe4wiki', version: 1, dataDir: store.HOME } : { app: 'safe4wiki', version: 1 });
+    return send(res, 200, hasValidSession(req) ? { app: 'safe4wiki', version: 1, dataDir: store.HOME, demoHosted: DEMO_HOSTED } : { app: 'safe4wiki', version: 1 });
+  }
+
+  if (DEMO_HOSTED && route[0] === 'demo-login' && method === 'POST') {
+    const body = await readBody(req, 8 * 1024);
+    if (!validDemoPassword(String(body.password || ''))) {
+      return fail(res, 401, 'Invalid demo password');
+    }
+    const secureFlag = isLoopbackHost(req) ? '' : '; Secure';
+    return send(
+      res,
+      200,
+      { ok: true },
+      { 'set-cookie': `${SESSION_COOKIE}=${SESSION_TOKEN}; HttpOnly; SameSite=Strict${secureFlag}; Path=/` },
+    );
   }
 
   if (route[0] === 'settings' && route.length === 1) {
     if (method === 'GET') return send(res, 200, store.publicSettings(store.loadSettings()));
     if (method === 'PUT') {
-      const next = store.mergeSettings(store.loadSettings(), await readBody(req));
+      const incoming = await readBody(req);
+      if (DEMO_HOSTED && incoming && incoming.models && typeof incoming.models === 'object') {
+        for (const prof of Object.values(incoming.models)) {
+          if (prof && (prof.provider === 'agent-cli' || prof.provider === 'llamacpp')) {
+            return fail(res, 403, 'Local CLI and GGUF providers are disabled in hosted demo.');
+          }
+        }
+      }
+      const merged = store.mergeSettings(store.loadSettings(), incoming);
+      const next = pinDemoSettings(merged);
       store.saveSettings(next);
       return send(res, 200, store.publicSettings(next));
     }
@@ -264,6 +353,7 @@ async function api(req, res, url) {
 
   if (route[0] === 'models' && method === 'POST') {
     if (route[1] === 'zcode-auth' || route[1] === 'cli-auth') {
+      if (DEMO_HOSTED) return fail(res, 403, 'CLI authentication is disabled in hosted demo.');
       const body = route[1] === 'cli-auth' ? await readBody(req) : { command: 'zcode' };
       try {
         return send(res, 200, await openCliAuthTerminal(body.command || 'zcode'));
@@ -276,6 +366,14 @@ async function api(req, res, url) {
     const saved = settings.models[body.name] || {};
     const { apiKey: savedKey, ...savedSafe } = saved;
     const profile = { ...savedSafe, ...(body.profile || {}) };
+    if (DEMO_HOSTED) {
+      if (profile.provider === 'agent-cli' || profile.provider === 'llamacpp') {
+        return fail(res, 403, 'Local CLI and GGUF providers are disabled in hosted demo.');
+      }
+      profile.provider = 'openai';
+      profile.baseUrl = DEMO_CORE_URL;
+      profile.apiKey = 'env:SAFE4AI_API_KEY';
+    }
     const allowSavedKey = !body.profile || !!body.profile.hasKey;
     if (!profile.apiKey && savedKey && allowSavedKey && (saved.baseUrl || '') === (profile.baseUrl || '')) {
       profile.apiKey = savedKey;
@@ -367,6 +465,7 @@ async function api(req, res, url) {
   }
 
   if (route[0] === 'pick-folder' && method === 'POST') {
+    if (DEMO_HOSTED) return fail(res, 403, 'Folder picker is disabled in hosted demo.');
     const picked = await pickFolder().catch(err => ({ error: err.message }));
     if (picked.error) return fail(res, 400, picked.error);
     return send(res, 200, picked);
@@ -389,15 +488,20 @@ async function api(req, res, url) {
       const src = body.source || {};
       let source;
       if (src.type === 'local') {
+        if (DEMO_HOSTED) return fail(res, 403, 'Local folders are disabled in hosted demo. Use a public https:// Git repository URL.');
         const p = String(src.path || '').replace(/^~(?=\/|$)/, os.homedir()).trim();
         if (!p || !fs.existsSync(p) || !fs.statSync(p).isDirectory()) return fail(res, 400, `Folder not found: ${p || '(empty)'}`);
         source = { type: 'local', path: fs.realpathSync(p) };
       } else if (src.type === 'git') {
         const u = String(src.url || '').trim();
-        if (!/^(https:\/\/|http:\/\/|git@|ssh:\/\/)[^\s]+$/i.test(u)) return fail(res, 400, 'Enter a Git address (https://… or git@…)');
+        if (DEMO_HOSTED) {
+          if (!isAllowedDemoGitUrl(u)) return fail(res, 403, 'Hosted demo only allows public https:// Git repository URLs.');
+        } else if (!/^(https:\/\/|http:\/\/|git@|ssh:\/\/)[^\s]+$/i.test(u)) {
+          return fail(res, 400, 'Enter a Git address (https://… or git@…)');
+        }
         if (src.branch && !/^(?!-)[A-Za-z0-9._/-]+$/.test(src.branch)) return fail(res, 400, 'Invalid branch name');
         source = { type: 'git', url: u.replace(/^(https?:\/\/)[^@/]+@/i, '$1'), branch: src.branch || undefined };
-        if (src.token) { settings.gitTokens[hostOf(u)] = String(src.token); store.saveSettings(settings); }
+        if (src.token && !DEMO_HOSTED) { settings.gitTokens[hostOf(u)] = String(src.token); store.saveSettings(settings); }
       } else return fail(res, 400, 'Choose a folder or a Git repository');
 
       const model = body.model && settings.models[body.model] ? body.model : settings.default;
@@ -469,6 +573,7 @@ async function api(req, res, url) {
       return send(res, 200, { path: file, log: readLogTail(file) });
     }
     if (action === 'open-log' && method === 'POST') {
+      if (DEMO_HOSTED) return fail(res, 403, 'Terminal log viewer is disabled in hosted demo.');
       const file = store.jobLogFile(record.owner, record.repo);
       try {
         return send(res, 200, await openLogTerminal(file));
@@ -542,6 +647,7 @@ async function api(req, res, url) {
       return send(res, 200, { path: file, log: readLogTail(file) });
     }
     if (route[2] === 'open-log' && method === 'POST') {
+      if (DEMO_HOSTED) return fail(res, 403, 'Terminal log viewer is disabled in hosted demo.');
       const file = job.logFile || store.jobLogFile(job.owner, job.repo);
       try {
         return send(res, 200, await openLogTerminal(file));
@@ -594,6 +700,9 @@ async function api(req, res, url) {
     const body = await readBody(req);
     const w = body.wiki || {};
     const fmt = body.format || 'single';
+    if (DEMO_HOSTED && (fmt === 'folder' || body.folder)) {
+      return fail(res, 403, 'Server-side folder export is disabled in hosted demo. Download HTML or ZIP instead.');
+    }
     if (fmt === 'single') {
       const html = await exportSingleHtml({ port: PORT, wiki: w, sessionToken: SESSION_TOKEN });
       const filename = `${store.safePart(w.owner)}-${store.safePart(w.repo)}-docs.html`;
@@ -637,6 +746,7 @@ async function api(req, res, url) {
   }
 
   if (route[0] === 'publish' && method === 'POST') {
+    if (DEMO_HOSTED) return fail(res, 403, 'Publishing is disabled in hosted demo.');
     const body = await readBody(req);
     const emit = sse(res);
     const settings = store.loadSettings();
@@ -682,7 +792,10 @@ const STATIC_SECURITY_HEADERS = {
 
 const AUTH_PAGE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Safe4wiki — Session Unlock</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0c11;color:#eef1f6;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif}.card{max-width:460px;width:90%;padding:28px;border-radius:14px;border:1px solid rgba(226,188,108,.25);background:#12151e}h1{margin:0 0 8px;font-size:20px;color:#f2d896}p{margin:0 0 16px;font-size:14px;line-height:1.5;color:#9da7ba}code{color:#e8cc8a;font-size:12.5px}form{display:flex;gap:8px}input{flex:1;padding:10px 12px;border-radius:8px;border:1px solid #2b3244;background:#0b0e15;color:#fff;font-family:ui-monospace,Menlo,monospace;font-size:13px}button{padding:10px 16px;border-radius:8px;border:0;background:#d8ae58;color:#0b0e15;font-weight:700;cursor:pointer}</style></head><body><div class="card"><h1>Safe4wiki Local Session</h1><p>Open the launch link printed in your terminal, or paste the local session token from <code>~/.repowiki/.session-token</code>:</p><form method="GET" action="/"><input name="token" type="password" placeholder="Paste 64-char session token" autocomplete="off" required><button type="submit">Unlock</button></form></div></body></html>`;
 
+const DEMO_AUTH_PAGE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Safe4wiki — Partner Demo</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0c11;color:#eef1f6;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif}.card{max-width:440px;width:90%;padding:32px;border-radius:16px;border:1px solid rgba(216,174,88,.28);background:#12151e;box-shadow:0 20px 60px rgba(0,0,0,.55)}.brand{display:flex;align-items:center;gap:12px;margin-bottom:14px}.shield{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#e2bc6c,#b58833);color:#0b0e15;display:grid;place-items:center;font-weight:800;font-size:19px}h1{margin:0;font-size:20px;color:#f2d896}p{margin:0 0 18px;font-size:13.5px;line-height:1.5;color:#9da7ba}.row{display:flex;gap:8px}input{flex:1;padding:11px 13px;border-radius:9px;border:1px solid #2b3244;background:#0b0e15;color:#fff;font-size:14px}button{padding:11px 18px;border-radius:9px;border:0;background:#d8ae58;color:#0b0e15;font-weight:700;cursor:pointer}.err{margin-top:12px;font-size:13px;color:#f87171;min-height:18px}</style></head><body><div class="card"><div class="brand"><div class="shield">4</div><h1>Safe4wiki · Partner Demo</h1></div><p>Enter the evaluation password from your Safe4AI demo credentials to explore pre-built wikis and Hybrid RAG chat powered by Safe4AI Inference Core.</p><form id="f"><div class="row"><input id="pw" name="password" type="password" placeholder="Demo password" autocomplete="off" required autofocus><button type="submit">Sign In</button></div><div class="err" id="err"></div></form></div><script>document.getElementById('f').addEventListener('submit',async e=>{e.preventDefault();const err=document.getElementById('err');err.textContent='';const r=await fetch('/api/demo-login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:document.getElementById('pw').value})});if(r.ok){location.reload()}else{const j=await r.json().catch(()=>({}));err.textContent=j.error||'Invalid password'}});</script></body></html>`;
+
 function serveStatic(req, res, url) {
+  if (!isAllowedHost(req)) return fail(res, 403, 'Forbidden host');
   // Exchange one-time ?token=<SESSION_TOKEN> on loopback navigation for an HttpOnly SameSite=Strict cookie
   // and immediately redirect to strip the token from the URL bar and browser history.
   const qToken = url.searchParams.get('token');
@@ -725,7 +838,7 @@ function serveStatic(req, res, url) {
   const ext = path.extname(target);
   if (ext === '.html' && !hasValidSession(req)) {
     res.writeHead(200, { ...STATIC_SECURITY_HEADERS, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    return res.end(AUTH_PAGE_HTML);
+    return res.end(DEMO_HOSTED ? DEMO_AUTH_PAGE_HTML : AUTH_PAGE_HTML);
   }
   const headers = {
     ...STATIC_SECURITY_HEADERS,
@@ -754,10 +867,11 @@ const server = http.createServer(async (req, res) => {
 
 store.ensureDir(store.HOME);
 jobs.recoverInterrupted();
-server.listen(PORT, '127.0.0.1', () => {
-  const link = `http://localhost:${PORT}/?token=${SESSION_TOKEN}`;
-  console.log(`Safe4wiki is running at ${link}\nData folder: ${store.HOME}\nPress Ctrl+C to stop.`);
-  if (!process.env.REPOWIKI_NO_OPEN && process.argv.includes('--open')) {
+const LISTEN_HOST = DEMO_HOSTED ? '0.0.0.0' : '127.0.0.1';
+server.listen(PORT, LISTEN_HOST, () => {
+  const link = DEMO_HOSTED ? `https://${DEMO_PUBLIC_HOST || 'localhost:' + PORT}/` : `http://localhost:${PORT}/?token=${SESSION_TOKEN}`;
+  console.log(`Safe4wiki is running at ${link} (bind=${LISTEN_HOST}:${PORT}, demoHosted=${DEMO_HOSTED})\nData folder: ${store.HOME}\nPress Ctrl+C to stop.`);
+  if (!DEMO_HOSTED && !process.env.REPOWIKI_NO_OPEN && process.argv.includes('--open')) {
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
     spawn(opener, [link], { stdio: 'ignore', detached: true }).unref();
   }
